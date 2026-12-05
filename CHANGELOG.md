@@ -1,5 +1,11 @@
 # Changes
 
+## 0.1.1
+
+- The wheels and the source archive carry THIRD-PARTY-LICENSES.txt: the licences and notices of the Rust crates
+  compiled into them, among them tensmath's notice for the lookup tables it copies from ggml (MIT). 0.1.0's files
+  held this package's own two licences only. No change to the code.
+
 ## 0.1.0
 
 The first release.

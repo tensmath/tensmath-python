@@ -145,5 +145,10 @@ Licensed under either of
 
 at your option.
 
+The wheels hold compiled code of other Rust crates (tensmath, PyO3, the NumPy bindings and what those use), each
+under the MIT licence, the Apache License 2.0 or the BSD 2-Clause licence; tensmath's lookup tables for the
+quantised formats are copied from ggml (MIT). Their licences and notices are in
+[THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt), which the wheels and the source archive carry.
+
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as
 defined in the Apache-2.0 licence, shall be dual licensed as above, without any additional terms or conditions.

@@ -12,7 +12,9 @@ description = "GGUF's block formats (Q4_K, Q6_K, IQ4_XS, ...) quantised and deco
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT OR Apache-2.0"
-license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+# THIRD-PARTY-LICENSES.txt: the notices of the Rust crates compiled into the wheels (tools/third_party.py), among them
+# tensmath's, for the tables it copies from ggml.
+license-files = ["LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-LICENSES.txt"]
 # NumPy 1.23 is the oldest the tests pass with, gguf-py's included (its decoders need 1.23's views of
 # non-contiguous rows); this package's own tests also pass with 1.22. Tested from 1.23 (Python 3.10) to 2.5
 # (Python 3.15).
