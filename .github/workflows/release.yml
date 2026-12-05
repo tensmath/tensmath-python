@@ -1,0 +1,126 @@
+# Each version tag pushed here (v0.1.0) is released: the wheels and the source archive built and tested, a GitHub
+# Release made of them (titled "tensmath-python <version>", its text that version's section of CHANGELOG.md), and the
+# same files published on PyPI as the package `tensmath`.
+#
+# - Wheels are abi3 (one serves CPython 3.10 and later) for x86-64 and AArch64 Linux (manylinux), macOS on Apple
+#   silicon and on Intel, and x86-64 Windows. Each is installed and its tests run on its own kind of machine, but for
+#   the Intel macOS wheel, which is built on Apple silicon and not run.
+# - PyPI takes the files by trusted publishing: no token is kept here. PyPI must name this repository, this workflow
+#   (release.yml) and the environment `pypi` as the project's trusted publisher (PyPI: Account, Publishing,
+#   "Add a new pending publisher"). Nothing reaches PyPI unless every wheel's tests passed and the Release was made.
+# - A tag whose push made no run can be released by hand: Actions, "release", "Run workflow", with the tag.
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The tag to release (v0.1.0)"
+        required: true
+permissions:
+  contents: read
+jobs:
+  wheels:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64, manylinux: auto, test: true }
+          - { os: ubuntu-24.04-arm, target: aarch64, manylinux: auto, test: true }
+          - { os: macos-latest, target: aarch64, test: true }
+          - { os: macos-latest, target: x86_64, test: false }
+          - { os: windows-latest, target: x64, test: true }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: the toolchain rust-toolchain.toml names
+        id: toolchain
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          rust-toolchain: ${{ steps.toolchain.outputs.channel }}
+          args: --release --out dist
+      - uses: actions/setup-python@v5
+        if: matrix.test
+        with:
+          python-version: "3.12"
+      - name: the wheel installed, and the tests
+        if: matrix.test
+        run: |
+          python -m pip install --quiet numpy pytest gguf
+          python -m pip install --no-index --find-links dist tensmath
+          python -m pytest -q -rs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.os }}-${{ matrix.target }}
+          path: dist
+  sdist:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist
+  release:
+    needs: [wheels, sdist]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: the Release, from CHANGELOG.md, with the files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          version=${TAG#v}
+          awk -v v="## $version" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md | sed -e '/./,$!d' > "$RUNNER_TEMP/notes.md"
+          if [ ! -s "$RUNNER_TEMP/notes.md" ]; then
+            echo "CHANGELOG.md has no section \"## $version\"" >&2
+            exit 1
+          fi
+          ls dist
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" --verify-tag --title "tensmath-python $version" --notes-file "$RUNNER_TEMP/notes.md" dist/*
+          fi
+  pypi:
+    needs: [release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist

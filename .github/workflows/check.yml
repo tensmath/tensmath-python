@@ -1,0 +1,55 @@
+# The check for each push and each pull request: `make check` (formatting, the ASCII rule, clippy, then the package
+# built and its tests) on x86-64 and AArch64 Linux and on macOS, and on Windows the wheel built and its tests run
+# (Windows has no make).
+#
+# The compiler is the one rust-toolchain.toml names, installed by rustup, which the runners have. The tests that
+# compare with ggml and llama-quantize skip here: they need llama.cpp's builds and a model.
+name: check
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: the toolchain of rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustc --version
+      - name: make check
+        run: make check
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: the toolchain of rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustc --version
+      - name: the wheel, and its tests
+        run: |
+          python -m pip install --quiet maturin numpy pytest gguf
+          maturin build --release --out dist
+          python -m pip install --no-index --find-links dist tensmath
+          python -m pytest -q -rs

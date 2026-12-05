@@ -1,0 +1,41 @@
+# The Python package: built by maturin from the Rust crate in this directory (Cargo.toml) and the Python code in
+# python/tensmath/. `make develop` builds it into the virtual environment .venv; `maturin build --release` makes a
+# wheel. The wheels are abi3: one wheel serves every CPython from 3.10 on.
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "tensmath"
+dynamic = ["version"]
+description = "GGUF's block formats (Q4_K, Q6_K, IQ4_XS, ...) quantised and decoded on NumPy arrays, to the bytes and values ggml gives."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+# NumPy 1.23 is the oldest the tests pass with, gguf-py's included (its decoders need 1.23's views of
+# non-contiguous rows); this package's own tests also pass with 1.22. Tested from 1.23 (Python 3.10) to 2.5
+# (Python 3.15).
+dependencies = ["numpy>=1.23"]
+keywords = ["gguf", "quantization", "llm", "numpy", "ggml"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Homepage = "https://tensmath.org"
+Repository = "https://github.com/tensmath/tensmath-python"
+Changelog = "https://github.com/tensmath/tensmath-python/blob/main/CHANGELOG.md"
+
+[project.optional-dependencies]
+# The tests compare with gguf-py, llama.cpp's own Python package.
+test = ["pytest", "gguf>=0.19"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "tensmath._native"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
