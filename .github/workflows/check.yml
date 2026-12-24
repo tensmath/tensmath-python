@@ -1,12 +1,16 @@
-# The check for each push and each pull request: `make check` (formatting, the ASCII rule, clippy, then the package
+# The check for each push to main and each pull request: `make check` (formatting, the ASCII rule, clippy, then the package
 # built and its tests) on x86-64 and AArch64 Linux and on macOS, and on Windows the wheel built and its tests run
 # (Windows has no make).
 #
 # The compiler is the one rust-toolchain.toml names, installed by rustup, which the runners have. The tests that
 # compare with ggml and llama-quantize skip here: they need llama.cpp's builds and a model.
+# (macOS runs for pull requests only, not for the push of main: the matrix below says why.)
 name: check
 on:
   push:
+    # main alone: a release branch is checked by its pull request's run (a run for its push as well was a
+    # second check of the same commit, which once waited on a macOS runner for half an hour).
+    branches: [main]
   pull_request:
 permissions:
   contents: read
@@ -18,7 +22,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        # macOS on pull requests only: the push of main that follows a release's pull request is the same commit, and
+        # its second macOS run waited in GitHub's queue (the macOS make check is also run before a release).
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest"]' || '["ubuntu-latest", "ubuntu-24.04-arm"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:

@@ -1,7 +1,6 @@
 # tensmath-python
 
-[tensmath](https://github.com/tensmath/tensmath) for Python: the block formats of GGUF model files quantised and
-decoded on NumPy arrays, to exactly the bytes and values ggml gives.
+Read and write the number formats that GGUF model files use, from Python, on NumPy arrays.
 
 ```bash
 pip install tensmath
@@ -16,17 +15,16 @@ blocks = tensmath.quantize(weights, "Q4_K")      # uint8, shape (4096, 2304): ll
 values = tensmath.dequantize(blocks, "Q4_K")     # float32, shape (4096, 4096): ggml's values
 ```
 
-## What it is for
+You get exactly the bytes and values that ggml gives. The work is done by [tensmath](https://github.com/tensmath/tensmath), part of a spare time
+project I started to learn how language models work.
 
-gguf-py, llama.cpp's own Python package, reads and writes GGUF files, and its `gguf.quants` quantises and decodes
-in NumPy. It writes only some of the formats (Q4_0 to Q8_0, the ternary and 1- and 2-bit ones, MXFP4, BF16), not
-the K and IQ formats that most GGUF files use, and it decodes slowly. tensmath writes those formats, as
-llama-quantize writes them without an importance matrix, and decodes every format, at several times gguf-py's speed
-(see "Speed").
+## What it's for
 
-So a Python program can make a Q4_K, Q6_K or IQ4_XS file without building llama.cpp, and a program that reads GGUF
-weights (a diffusion model's, for example) can decode them faster. tensmath does not read or write files: gguf-py's
-`GGUFReader` and `GGUFWriter` stay the way to do that, and the two fit together.
+- **Making a Q4_K, Q6_K or IQ4_XS file from Python,** without building llama.cpp.
+- **Reading GGUF weights quickly,** in a program for a diffusion model, for example.
+
+llama.cpp has its own Python package, gguf-py, which reads and writes the files. It can't write the K formats or most of the IQ ones, which is what most
+GGUF files use, and it's slow at reading them. tensmath fills that gap. It doesn't open files itself, so use the two together:
 
 ```python
 from gguf import GGUFReader, GGUFWriter, GGMLQuantizationType
@@ -40,7 +38,7 @@ writer = GGUFWriter("model-q4_k.gguf", "llama")
 writer.add_tensor("blk.0.attn_q.weight", tensmath.quantize(weights, "Q4_K"), raw_dtype=GGMLQuantizationType.Q4_K)
 ```
 
-## The API
+## How to use it
 
 | | |
 |---|---|
@@ -49,21 +47,18 @@ writer.add_tensor("blk.0.attn_q.weight", tensmath.quantize(weights, "Q4_K"), raw
 | `block_size(format)` | `(values, bytes)` of one block of `format`: `(256, 144)` for Q4_K |
 | `QUANTIZE_FORMATS`, `DEQUANTIZE_FORMATS` | the formats each writes or decodes, by name |
 
-- **Formats** are named as GGUF names them (`"Q4_K"`, `"IQ4_XS"`, `"F16"`; any case) or by their GGUF type code. A
-  member of gguf-py's `GGMLQuantizationType` is a type code, so it can be passed as it is.
-- **Shapes** are gguf-py's: the last axis is a row, which must be a whole number of blocks (256 values for the K and
-  most IQ formats, 32 for the others).
-- **Inputs** are anything NumPy can make an array of; `dequantize` also takes `bytes` and any other buffer. An input
-  that is C-contiguous (and, for `quantize`, aligned float32) is read where it lies, without a copy; any other is
-  converted first. The results are new arrays that own their memory.
-- **Threads**: both functions release the GIL. `quantize`, and `dequantize` into an `out` array, compute on
-  tensmath's thread pool, one thread per physical core; `dequantize` into a new array decodes on the calling thread,
-  since making the new array is most of its cost and threads do not speed that up. Do not let another thread use an
-  input or `out` array during a call.
-- **Decoding many tensors**: `dequantize(data, format, out=buffer)` into one array used again is two to three times
-  as fast as a new array each time (see "Speed").
-- **Errors**: `ValueError` for an unknown format or a row that is not whole blocks; `NotImplementedError` for a
-  format that is decoded but not written.
+- **Formats** go by their GGUF names in any case (`"Q4_K"`, `"IQ4_XS"`, `"F16"`), or their GGUF type numbers. gguf-py's `GGMLQuantizationType` works
+  too.
+- **Shapes** are the same as gguf-py's. The last axis is a row, and it has to be a whole number of blocks: 256 values for the K and most IQ formats, 32
+  for the others.
+- **What you can pass in:** anything NumPy can turn into an array. `dequantize` also takes `bytes` or any other buffer. C-contiguous arrays (aligned
+  float32 for `quantize`) are read where they are, and anything else is converted first. What you get back is a new array.
+- **Reading lots of tensors?** Use `dequantize(data, format, out=buffer)` with the same array each time. It's two to three times as fast as getting a new
+  one.
+- **Threads:** other Python threads can run while it works, but don't let them touch the arrays it's using. It uses all your real cores, except when
+  `dequantize` makes a new array. Most of the time goes on making the array then, and more threads don't help.
+- **Errors:** `ValueError` for a format it doesn't know or a row that isn't whole blocks, and `NotImplementedError` for a format it can read but not
+  write.
 
 ## Formats
 
@@ -75,33 +70,15 @@ writer.add_tensor("blk.0.attn_q.weight", tensmath.quantize(weights, "Q4_K"), raw
 | IQ | IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS | the same, and IQ2_XXS, IQ2_XS, IQ1_S, IQ1_M |
 | others | TQ1_0, TQ2_0, MXFP4, NVFP4, Q1_0, Q2_0 | the same, and the PrismML fork's PQ2_0, PTQ1_0, PQ1_0, PQ2_0M |
 
-IQ2_XXS, IQ2_XS, IQ1_S and IQ1_M are not written: ggml writes them only with an importance matrix, which tensmath
-does not have yet. NVFP4's decoded values are those before the tensor's own scale (the separate tensor
-`<name>.scale`), which the caller multiplies by. The floats are rounded to the nearest value, ties to even.
+It can't write IQ2_XXS, IQ2_XS, IQ1_S and IQ1_M, because ggml only writes those with an importance matrix, which this package doesn't take yet.
 
-## How it is tested
-
-The tests (`tests/`) compare with the references wherever they are present:
-
-- **Encoding** gives the bytes of ggml's `ggml_quantize_chunk` with no importance matrix, which is what
-  llama-quantize calls, for every format both write, on the tensors of a real model; and whole files made by
-  llama-quantize from the same model, tensor by tensor (`tests/test_ggml.py`, `tests/test_llama_quantize.py`).
-- **Decoding** gives gguf-py's values, bit for bit, for every format gguf-py decodes: random blocks, blocks as a
-  quantiser writes them, and every tensor of real files (`tests/test_gguf_py.py`).
-- **Encoding** also gives gguf-py's bytes for the formats gguf-py writes.
-
-```bash
-make check      # formatting, lints, then the tests, in a virtual environment .venv it makes
-```
-
-The tests that need ggml's library or model files are skipped unless environment variables say where those are;
-`tests/conftest.py` lists them.
+NVFP4 tensors have a scale of their own, in a separate tensor called `<name>.scale`. You need to multiply by that yourself. Floats are rounded to the
+nearest value, ties to even.
 
 ## Speed
 
-Millions of values a second, a 4096 x 4096 matrix of float32 weights, one call, on an Intel i7-10700K (8 cores),
-with gguf-py 0.19.0 and NumPy 2.5 (`make speed`, which runs `tools/speed.py`). "out=" decodes into an array used
-again; without it, each call makes a new array (on the calling thread, whatever the thread count).
+Millions of values a second, for one call on a 4096 x 4096 matrix, on an Intel i7-10700K (8 cores) with gguf-py 0.19.0 and NumPy 2.5. "out=" means reading
+into the same array each time.
 
 | | gguf-py | tensmath, 1 thread | tensmath, 8 threads |
 |---|---|---|---|
@@ -121,13 +98,25 @@ again; without it, each call makes a new array (on the calling thread, whatever 
 | encode Q6_K | not written | 18 | 178 |
 | encode IQ4_XS | not written | 10 | 96 |
 
-Decoding into a new array is mostly the cost of the system mapping in its memory: those figures move by 10% and more
-from run to run (between 1,100 and 2,000 here), and threads do not raise them. Decoding into an array used again does
-not pay that cost.
+Without `out=`, most of the time goes on the system finding memory for the new array. Those figures move about by 10% or more from run to run (between 1,100
+and 2,000 here), and threads don't help. `make speed` runs this on your computer.
 
-## Building
+## How it's tested
 
-From a clone, with Rust (the version `rust-toolchain.toml` names) and Python 3.10 or later:
+- **Writing** gives the same bytes as ggml's own function, on the tensors of a real model, and the same as whole files made by llama-quantize (without an
+  importance matrix). It also matches gguf-py for the formats that writes.
+- **Reading** gives the same values as gguf-py, bit for bit, for every format gguf-py can read. That's checked on random blocks, properly written ones,
+  and every tensor of real files.
+
+```bash
+make check      # formatting, lints, then the tests, in a virtual environment .venv it makes
+```
+
+Tests that need ggml or model files are skipped unless you say where those are. `tests/conftest.py` lists the settings.
+
+## Building it yourself
+
+You need Rust (the version in `rust-toolchain.toml`) and Python 3.10 or later:
 
 ```bash
 pip install maturin
@@ -136,7 +125,7 @@ maturin build --release        # a wheel in target/wheels/, for every CPython fr
 
 ## Licence
 
-Copyright (c) 2026 goldnode and contributors.
+Copyright (c) 2026 Nick Reynolds (goldnode) and contributors.
 
 Licensed under either of
 
