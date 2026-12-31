@@ -22,9 +22,10 @@ byte shape, and ``GGUFWriter.add_tensor(name, blocks, raw_dtype=...)`` takes it.
 
 What it computes:
 
-- ``quantize`` writes the bytes ggml's quantisers write without an importance matrix, which are the bytes
-  llama-quantize writes when it is run without one. Formats that need an importance matrix (IQ2_XXS, IQ2_XS, IQ1_S,
-  IQ1_M) are decoded but not written: ``QUANTIZE_FORMATS`` lists those that are.
+- ``quantize`` writes the bytes ggml's quantisers write, which are llama-quantize's: without an importance matrix, or
+  with one (``--imatrix``) when ``importance`` gives the tensor's weights. ``QUANTIZE_FORMATS`` lists the formats
+  written without, and ``IMPORTANCE_FORMATS`` those the weights make a difference to. Three formats are only written
+  with them: IQ2_XXS, IQ2_XS and IQ1_S.
 - ``dequantize`` gives ggml's float32 values, bit for bit, for every format in ``DEQUANTIZE_FORMATS``.
 
 Both release the GIL. ``quantize``, and ``dequantize`` into an ``out`` array, compute on a pool of threads, one per
@@ -40,21 +41,25 @@ import numpy as np
 
 from . import _native
 
-__all__ = ["quantize", "dequantize", "block_size", "QUANTIZE_FORMATS", "DEQUANTIZE_FORMATS"]
+__all__ = ["quantize", "dequantize", "block_size", "QUANTIZE_FORMATS", "IMPORTANCE_FORMATS", "DEQUANTIZE_FORMATS"]
 
 Format = Union[str, SupportsIndex]
 """A format: its GGUF name ("Q4_K", any case) or its GGUF type code (an int, or a ``GGMLQuantizationType``)."""
 
-# name -> (type code, values a block, bytes a block, can quantize), from the compiled module's list, in the order
-# of the type codes (gguf-py's order).
-_FORMATS: dict[str, tuple[int, int, int, bool]] = {
-    name: (code, values, nbytes, can_quantize)
-    for name, code, values, nbytes, _can_dequantize, can_quantize in sorted(_native.formats(), key=lambda f: f[1])
+# name -> (type code, values a block, bytes a block, can quantize, can quantize with weights), from the compiled
+# module's list, in the order of the type codes (gguf-py's order).
+_FORMATS: dict[str, tuple[int, int, int, bool, bool]] = {
+    name: (code, values, nbytes, plain, weighted)
+    for name, code, values, nbytes, _decoded, plain, weighted in sorted(_native.formats(), key=lambda f: f[1])
 }
 _NAMES_BY_CODE: dict[int, str] = {code: name for name, (code, *_rest) in _FORMATS.items()}
 
 QUANTIZE_FORMATS: tuple[str, ...] = tuple(name for name, info in _FORMATS.items() if info[3])
-"""The formats ``quantize`` writes, by GGUF name."""
+"""The formats ``quantize`` writes without ``importance``, by GGUF name."""
+
+IMPORTANCE_FORMATS: tuple[str, ...] = tuple(name for name, info in _FORMATS.items() if info[4])
+"""The formats ``quantize`` writes with ``importance``'s weights, by GGUF name. The others take no notice of them, as in
+ggml."""
 
 DEQUANTIZE_FORMATS: tuple[str, ...] = tuple(_FORMATS)
 """The formats ``dequantize`` decodes, by GGUF name: every float and block format GGUF stores weights in."""
@@ -81,11 +86,11 @@ def block_size(format: Format) -> tuple[int, int]:
 
     The same pair as gguf-py's ``GGML_QUANT_SIZES[format]``.
     """
-    _code, values, nbytes, _can_quantize = _FORMATS[_name(format)]
+    _code, values, nbytes, _plain, _weighted = _FORMATS[_name(format)]
     return values, nbytes
 
 
-def quantize(array: Any, format: Format) -> np.ndarray:
+def quantize(array: Any, format: Format, importance: Any = None) -> np.ndarray:
     """``array``'s values written in ``format``, row by row: a new uint8 array.
 
     ``array`` is anything NumPy can make a float array of (a NumPy array, a CPU torch tensor of float32, a
@@ -93,18 +98,26 @@ def quantize(array: Any, format: Format) -> np.ndarray:
     shape but for the last axis, which becomes that row's bytes. A C-contiguous, aligned float32 array is read
     where it lies, without a copy; any other is converted to one first.
 
-    The bytes are those ggml's quantisers write without an importance matrix. F32, F16, BF16, F64 and F8_E4M3 are
+    ``importance``, if given, is the tensor's entry in an importance matrix (llama-imatrix makes them): one weight for each
+    column, so an array of the row's length, saying how much an error in that column matters. For an array of three axes
+    (a mixture of experts' tensor: experts, rows, columns) it may also be a row of weights for each expert, of shape
+    ``(experts, columns)``. The formats in ``IMPORTANCE_FORMATS`` then spend their bits where they matter most; the others
+    are written as without it, as ggml writes them. The weights must be finite and not negative.
+
+    The bytes are those ggml's quantisers write with those weights, or without an importance matrix. F32, F16, BF16, F64 and F8_E4M3 are
     the values rounded to the nearest value of the format, ties to even (F8_E4M3 saturates at 448).
 
-    Raises ValueError for an unknown format or a row that is not whole blocks, and NotImplementedError for a
-    format that is only decoded (``DEQUANTIZE_FORMATS`` but not ``QUANTIZE_FORMATS``).
+    Raises ValueError for an unknown format, a row that is not whole blocks or an ``importance`` that is not as described,
+    and NotImplementedError for a format that is only decoded, or only written with ``importance`` when there is none.
 
-    Do not let another thread write ``array`` during the call: it is read with the GIL released.
+    Do not let another thread write ``array`` or ``importance`` during the call: they are read with the GIL released.
     """
     name = _name(format)
-    code, values, nbytes, can_quantize = _FORMATS[name]
-    if not can_quantize:
+    code, values, nbytes, plain, weighted = _FORMATS[name]
+    if not plain and not weighted:
         raise NotImplementedError(f"tensmath does not write {name}; QUANTIZE_FORMATS lists the formats it writes")
+    if not plain and importance is None:
+        raise NotImplementedError(f"{name} is only written with an importance matrix: give the tensor's weights (importance)")
     floats = np.asarray(array, dtype=np.float32)
     if floats.ndim == 0:
         raise ValueError("cannot quantize a scalar: the last axis is the row")
@@ -112,8 +125,30 @@ def quantize(array: Any, format: Format) -> np.ndarray:
     if row % values != 0:
         raise ValueError(f"a row of {row} values is not a whole number of {name} blocks of {values}")
     floats = _contiguous(floats)
-    blocks = _native.quantize(floats, code)
-    return blocks.reshape(*floats.shape[:-1], row // values * nbytes)
+    shape = (*floats.shape[:-1], row // values * nbytes)
+    if importance is not None:
+        weights = _weights(importance, floats.shape)
+        if weighted and floats.size:
+            if weights.ndim == 1:
+                return _native.quantize(floats, code, weights).reshape(shape)
+            experts = floats.reshape(floats.shape[-3:])
+            return np.stack([_native.quantize(f, code, w) for f, w in zip(experts, weights)]).reshape(shape)
+        if not plain:
+            return np.empty(shape, np.uint8)
+    return _native.quantize(floats, code).reshape(shape)
+
+
+def _weights(importance: Any, shape: tuple[int, ...]) -> np.ndarray:
+    """``importance`` as contiguous float32 weights for an array of ``shape``: one a column, or a row of them for each of
+    the first of three axes (some files give a tensor four, the first being 1). Raises ValueError for anything else."""
+    weights = _contiguous(np.asarray(importance, dtype=np.float32))
+    experts = len(shape) >= 3 and all(n == 1 for n in shape[:-3])
+    if weights.shape != shape[-1:] and not (experts and weights.shape == (shape[-3], shape[-1])):
+        each = f", or of shape ({shape[-3]}, {shape[-1]})" if experts else ""
+        raise ValueError(f"importance of shape {weights.shape}: one weight a column is wanted, {shape[-1]} of them{each}")
+    if not (np.isfinite(weights).all() and (weights >= 0).all()):
+        raise ValueError("importance has weights that are negative or not finite")
+    return weights
 
 
 def dequantize(
@@ -142,7 +177,7 @@ def dequantize(
     Do not let another thread use ``data`` or ``out`` during the call: they are used with the GIL released.
     """
     name = _name(format)
-    code, values, nbytes, _can_quantize = _FORMATS[name]
+    code, values, nbytes, _plain, _weighted = _FORMATS[name]
     raw = data if isinstance(data, np.ndarray) else np.frombuffer(data, dtype=np.uint8)
     if raw.ndim == 0:
         raw = raw.reshape(1)

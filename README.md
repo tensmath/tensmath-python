@@ -1,4 +1,4 @@
-# tensmath-python
+# tensmath
 
 Read and write the number formats that GGUF model files use, from Python, on NumPy arrays.
 
@@ -20,7 +20,7 @@ project I started to learn how language models work.
 
 ## What it's for
 
-- **Making a Q4_K, Q6_K or IQ4_XS file from Python,** without building llama.cpp.
+- **Making a Q4_K, Q6_K or IQ4_XS file from Python,** without building llama.cpp, with an importance matrix if you have one.
 - **Reading GGUF weights quickly,** in a program for a diffusion model, for example.
 
 llama.cpp has its own Python package, gguf-py, which reads and writes the files. It can't write the K formats or most of the IQ ones, which is what most
@@ -38,14 +38,31 @@ writer = GGUFWriter("model-q4_k.gguf", "llama")
 writer.add_tensor("blk.0.attn_q.weight", tensmath.quantize(weights, "Q4_K"), raw_dtype=GGMLQuantizationType.Q4_K)
 ```
 
+### With an importance matrix
+
+An importance matrix says which parts of a model matter most, so that they lose the least. Most of the good GGUF files are made with one, and it makes the
+biggest difference to the small formats. llama.cpp's `llama-imatrix` makes them, by running the model on some text. Give `quantize` the tensor's part of it:
+
+```python
+entries = {t.name: t.data for t in GGUFReader("imatrix.gguf").tensors}
+name = "blk.0.attn_q.weight"
+importance = (entries[name + ".in_sum2"] / entries[name + ".counts"]).squeeze()
+
+blocks = tensmath.quantize(weights, "Q4_K", importance=importance)      # what llama-quantize --imatrix writes
+```
+
+That's one number for each column. A tensor holding all the experts of an MoE model has a row of them for each expert, and that works the same way. If the
+text never reached an expert, its count is 0 and the division gives you NaN, which `quantize` refuses. llama-quantize uses 1 for those.
+
 ## How to use it
 
 | | |
 |---|---|
-| `quantize(array, format)` | `array`'s values in `format`, row by row: a new uint8 array, shaped `(..., row_bytes)` |
+| `quantize(array, format, importance=None)` | `array`'s values in `format`, row by row: a new uint8 array, shaped `(..., row_bytes)`. `importance` is one weight for each column |
 | `dequantize(data, format, shape=None, out=None)` | the values `data` holds in `format`: a new float32 array, shaped `(..., row_values)`, or `shape`; or written into `out`, a float32 array of as many values, which is returned |
 | `block_size(format)` | `(values, bytes)` of one block of `format`: `(256, 144)` for Q4_K |
 | `QUANTIZE_FORMATS`, `DEQUANTIZE_FORMATS` | the formats each writes or decodes, by name |
+| `IMPORTANCE_FORMATS` | the formats that `importance` makes a difference to; the rest ignore it, as ggml does |
 
 - **Formats** go by their GGUF names in any case (`"Q4_K"`, `"IQ4_XS"`, `"F16"`), or their GGUF type numbers. gguf-py's `GGMLQuantizationType` works
   too.
@@ -57,8 +74,8 @@ writer.add_tensor("blk.0.attn_q.weight", tensmath.quantize(weights, "Q4_K"), raw
   one.
 - **Threads:** other Python threads can run while it works, but don't let them touch the arrays it's using. It uses all your real cores, except when
   `dequantize` makes a new array. Most of the time goes on making the array then, and more threads don't help.
-- **Errors:** `ValueError` for a format it doesn't know or a row that isn't whole blocks, and `NotImplementedError` for a format it can read but not
-  write.
+- **Errors:** `ValueError` for a format it doesn't know, a row that isn't whole blocks, or an `importance` of the wrong shape, and `NotImplementedError` for a
+  format it can read but not write.
 
 ## Formats
 
@@ -67,10 +84,10 @@ writer.add_tensor("blk.0.attn_q.weight", tensmath.quantize(weights, "Q4_K"), raw
 | floats | F32, F16, BF16, F64, F8_E4M3 | the same |
 | legacy | Q4_0, Q4_1, Q5_0, Q5_1, Q8_0 | the same, and Q8_1 |
 | K | Q2_K, Q3_K, Q4_K, Q5_K, Q6_K | the same, and Q8_K |
-| IQ | IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS | the same, and IQ2_XXS, IQ2_XS, IQ1_S, IQ1_M |
+| IQ | IQ1_M, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, and with an importance matrix IQ1_S, IQ2_XXS, IQ2_XS | the same |
 | others | TQ1_0, TQ2_0, MXFP4, NVFP4, Q1_0, Q2_0 | the same, and the PrismML fork's PQ2_0, PTQ1_0, PQ1_0, PQ2_0M |
 
-It can't write IQ2_XXS, IQ2_XS, IQ1_S and IQ1_M, because ggml only writes those with an importance matrix, which this package doesn't take yet.
+The K and IQ formats, Q4_0, Q4_1, Q5_0 and Q5_1 all use an importance matrix if you give one.
 
 NVFP4 tensors have a scale of their own, in a separate tensor called `<name>.scale`. You need to multiply by that yourself. Floats are rounded to the
 nearest value, ties to even.
@@ -103,8 +120,8 @@ and 2,000 here), and threads don't help. `make speed` runs this on your computer
 
 ## How it's tested
 
-- **Writing** gives the same bytes as ggml's own function, on the tensors of a real model, and the same as whole files made by llama-quantize (without an
-  importance matrix). It also matches gguf-py for the formats that writes.
+- **Writing** gives the same bytes as ggml's own function, on the tensors of a real model, and the same as whole files made by llama-quantize, with an
+  importance matrix and without. It also matches gguf-py for the formats that writes.
 - **Reading** gives the same values as gguf-py, bit for bit, for every format gguf-py can read. That's checked on random blocks, properly written ones,
   and every tensor of real files.
 

@@ -11,6 +11,7 @@ dynamic = ["version"]
 description = "GGUF's block formats (Q4_K, Q6_K, IQ4_XS, ...) quantised and decoded on NumPy arrays, to the bytes and values ggml gives."
 readme = "README.md"
 requires-python = ">=3.10"
+authors = [{ name = "Nick Reynolds (goldnode)" }]
 license = "MIT OR Apache-2.0"
 # THIRD-PARTY-LICENSES.txt: the notices of the Rust crates compiled into the wheels (tools/third_party.py), among them
 # tensmath's, for the tables it copies from ggml.
@@ -30,6 +31,7 @@ classifiers = [
 Homepage = "https://tensmath.org"
 Repository = "https://github.com/tensmath/tensmath-python"
 Changelog = "https://github.com/tensmath/tensmath-python/blob/main/CHANGELOG.md"
+"goldnode's models" = "https://huggingface.co/goldnode"
 
 [project.optional-dependencies]
 # The tests compare with gguf-py, llama.cpp's own Python package.

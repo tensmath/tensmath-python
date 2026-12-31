@@ -8,8 +8,10 @@ skipped when it is missing:
 - ``TENSMATH_TEST_GGML``: the path of ggml's shared library ``libggml-base`` (from a build of llama.cpp with
   ``-DBUILD_SHARED_LIBS=ON``), whose ``ggml_quantize_chunk`` is what llama-quantize calls.
 - ``TENSMATH_TEST_MODEL``: a GGUF file of float weights (F32, F16 or BF16), for real tensors to quantise.
-- ``TENSMATH_TEST_QUANTIZED``: llama-quantize's output for ``TENSMATH_TEST_MODEL``, made without an importance
-  matrix; every tensor of it is compared with this package's.
+- ``TENSMATH_TEST_QUANTIZED``: llama-quantize's output for ``TENSMATH_TEST_MODEL``; every tensor of it is compared
+  with this package's.
+- ``TENSMATH_TEST_IMATRIX``: the importance matrix it was made with, a GGUF file of llama-imatrix's; not set for one
+  made without.
 - ``TENSMATH_TEST_GGUF``: GGUF files of quantised weights, separated by the system's path separator (``:`` on
   Linux), whose tensors are decoded and compared with gguf-py's values.
 """

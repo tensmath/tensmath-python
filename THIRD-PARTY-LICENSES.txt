@@ -91,7 +91,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ====================================================================================================
-libc 0.2.191
+libc 0.2.192
 licence: MIT OR Apache-2.0
 https://github.com/rust-lang/libc
 ====================================================================================================
@@ -770,7 +770,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-rustc-hash 2.1.3
+rustc-hash 2.1.5
 licence: Apache-2.0 OR MIT
 https://github.com/rust-lang/rustc-hash
 ====================================================================================================
@@ -800,7 +800,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-tensmath 0.1.1
+tensmath 0.2.0
 licence: MIT OR Apache-2.0
 https://github.com/tensmath/tensmath
 ====================================================================================================

@@ -1,5 +1,5 @@
-"""Encoding compared with ggml's own quantisers: the same bytes as ``ggml_quantize_chunk`` with no importance
-matrix, which is what llama-quantize calls for each tensor when it is run without one. For every format this
+"""Encoding compared with ggml's own quantisers: the same bytes as ``ggml_quantize_chunk``, which is what
+llama-quantize calls for each tensor, with an importance matrix's weights and without. For every format this
 package writes that ggml's function writes (all but F64 and F8_E4M3).
 
 Needs ggml's shared library ``libggml-base`` (TENSMATH_TEST_GGML: its path). The weights are those of the GGUF
@@ -40,11 +40,12 @@ def ggml():
     return lib
 
 
-def ggml_quantize(lib, code: int, rows: np.ndarray, row_bytes: int) -> np.ndarray:
+def ggml_quantize(lib, code: int, rows: np.ndarray, row_bytes: int, weights: np.ndarray | None = None) -> np.ndarray:
     rows = np.ascontiguousarray(rows, dtype=np.float32)
     out = np.zeros((rows.shape[0], row_bytes), np.uint8)
     lib.ggml_quantize_init(code)
-    written = lib.ggml_quantize_chunk(code, rows.ctypes.data, out.ctypes.data, 0, rows.shape[0], rows.shape[1], None)
+    written = lib.ggml_quantize_chunk(code, rows.ctypes.data, out.ctypes.data, 0, rows.shape[0], rows.shape[1],
+                                      None if weights is None else weights.ctypes.data)
     assert written == out.nbytes
     return out
 
@@ -89,6 +90,28 @@ def test_same_bytes_as_ggml(ggml, tensors, name):
             continue
         want = ggml_quantize(ggml, code, rows, rows.shape[1] // values * nbytes)
         got = tensmath.quantize(rows, name)
+        if not np.array_equal(got, want):
+            row, at = np.argwhere(got != want)[0]
+            pytest.fail(f"{tensor}: first difference in row {row}, block {at // nbytes} (byte {at})")
+        compared += rows.size
+    assert compared > 0
+
+
+@pytest.mark.parametrize("name", [*FORMATS, "IQ2_XXS", "IQ2_XS", "IQ1_S"])
+def test_same_bytes_as_ggml_with_importance(ggml, tensors, name):
+    """With weights as a matrix has them (the mean squares of activations, over several decades), some columns' zero. The
+    formats that read none are here too: ggml writes them as without."""
+    code = code_of(name)
+    values, nbytes = tensmath.block_size(name)
+    rng = np.random.default_rng(2)
+    compared = 0
+    for tensor, rows in tensors:
+        if rows.shape[1] % values:
+            continue
+        weights = np.exp(rng.normal(-3.0, 2.5, rows.shape[1])).astype(np.float32)
+        weights[rng.integers(0, rows.shape[1], size=rows.shape[1] // 50)] = 0.0
+        want = ggml_quantize(ggml, code, rows, rows.shape[1] // values * nbytes, weights)
+        got = tensmath.quantize(rows, name, importance=weights)
         if not np.array_equal(got, want):
             row, at = np.argwhere(got != want)[0]
             pytest.fail(f"{tensor}: first difference in row {row}, block {at // nbytes} (byte {at})")

@@ -21,10 +21,15 @@ def test_format_lists():
     assert set(tensmath.QUANTIZE_FORMATS) == {
         "F32", "F16", "BF16", "F64", "F8_E4M3",
         "Q4_0", "Q4_1", "Q5_0", "Q5_1", "Q8_0", "Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K",
-        "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ4_NL", "IQ4_XS", "TQ1_0", "TQ2_0", "MXFP4", "NVFP4", "Q1_0", "Q2_0",
+        "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ4_NL", "IQ4_XS", "TQ1_0", "TQ2_0", "MXFP4", "NVFP4", "Q1_0", "Q2_0", "IQ1_M",
     }  # fmt: skip
     assert set(tensmath.QUANTIZE_FORMATS) <= set(tensmath.DEQUANTIZE_FORMATS)
-    for name in ("IQ2_XXS", "IQ2_XS", "IQ1_S", "IQ1_M", "Q8_K", "Q8_1"):
+    # Those with a quantiser that reads an importance matrix's weights; three have no other.
+    assert set(tensmath.IMPORTANCE_FORMATS) == {
+        "Q4_0", "Q4_1", "Q5_0", "Q5_1", "Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K",
+        "IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ4_NL", "IQ4_XS",
+    }  # fmt: skip
+    for name in ("IQ2_XXS", "IQ2_XS", "IQ1_S", "Q8_K", "Q8_1"):
         assert name in tensmath.DEQUANTIZE_FORMATS and name not in tensmath.QUANTIZE_FORMATS
 
 
@@ -50,8 +55,60 @@ def test_unknown_and_read_only_formats():
     for bad in ("Q4_K_M", "q9", 1000, -1, True, None, 1.5):
         with pytest.raises(ValueError):
             tensmath.quantize(W, bad)
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(NotImplementedError, match="importance"):
         tensmath.quantize(np.zeros(256, np.float32), "IQ2_XXS")
+    for given in (None, np.ones(256)):
+        with pytest.raises(NotImplementedError, match="does not write"):
+            tensmath.quantize(np.zeros(256, np.float32), "Q8_K", given)
+
+
+@pytest.mark.parametrize("name", tensmath.IMPORTANCE_FORMATS)
+def test_importance_puts_the_error_where_it_matters_least(name):
+    """Not a test of the bits (test_ggml.py's): the error of the columns that matter goes down, and a row alone, many
+    rows and an expert's rows are quantised alike."""
+    x = weights_like(RNG, 6, 1024)
+    w = np.where(np.arange(1024) % 4 == 0, 100.0, 0.01).astype(np.float32)
+    got = tensmath.quantize(x, name, importance=w)
+    assert np.array_equal(np.stack([tensmath.quantize(r, name, w) for r in x]), got)
+    if name in tensmath.QUANTIZE_FORMATS:
+        def error(q):
+            return float((w * (tensmath.dequantize(q, name) - x) ** 2).sum())
+        assert error(got) < error(tensmath.quantize(x, name))
+    # Three axes: the same weights for each expert, or its own.
+    three = x.reshape(2, 3, 1024)
+    other = w[::-1].copy()
+    assert np.array_equal(tensmath.quantize(three, name, w), got.reshape(2, 3, -1))
+    each = tensmath.quantize(three, name, np.stack([w, other]))
+    assert np.array_equal(each[0], tensmath.quantize(three[0], name, w))
+    assert np.array_equal(each[1], tensmath.quantize(three[1], name, other))
+    # As a file with four sizes for every tensor gives it.
+    assert np.array_equal(tensmath.quantize(three[None], name, np.stack([w, other])), each[None])
+    values, nbytes = tensmath.block_size(name)
+    empty = tensmath.quantize(np.zeros((0, 256), np.float32), name, np.ones(256))
+    assert empty.shape == (0, 256 // values * nbytes) and empty.dtype == np.uint8
+
+
+def test_importance_of_other_types_and_formats():
+    w = np.linspace(0, 1, 1024)
+    want = tensmath.quantize(W, "Q4_K", w.astype(np.float32))
+    assert np.array_equal(tensmath.quantize(W, "Q4_K", w.tolist()), want)
+    assert np.array_equal(tensmath.quantize(W, "Q4_K", np.repeat(w, 2)[::2]), want)
+    # A format that reads no weights is written as without them, and the weights are still checked.
+    for name in ("Q8_0", "F16", "TQ2_0", "MXFP4"):
+        assert np.array_equal(tensmath.quantize(W, name, w), tensmath.quantize(W, name)), name
+    for name in ("Q4_K", "Q8_0"):
+        for bad in (w[:-1], np.ones((8, 1024)), np.float32(1.0), -w, np.full(1024, np.nan), np.full(1024, np.inf)):
+            with pytest.raises(ValueError, match="importance"):
+                tensmath.quantize(W, name, bad)
+    with pytest.raises(ValueError, match=r"\(2, 1024\)"):
+        tensmath.quantize(W.reshape(2, 4, 1024), "Q4_K", np.ones((4, 1024)))
+    with pytest.raises(ValueError, match="importance"):
+        tensmath.quantize(W.reshape(2, 1, 4, 1024), "Q4_K", np.ones((1, 1024)))
+    # The compiled module checks what it is given itself.
+    with pytest.raises(ValueError):
+        _native.quantize(W, 12, np.ones(1000, np.float32))
+    with pytest.raises(NotImplementedError):
+        _native.quantize(W, 8, np.ones(1024, np.float32))  # Q8_0
 
 
 @pytest.mark.parametrize("name", ["Q4_0", "Q8_0", "Q4_K", "Q6_K", "IQ4_XS", "F16", "BF16", "F32"])

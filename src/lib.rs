@@ -14,7 +14,7 @@
 //!   this module                     borrows the array, lets go of the GIL, calls tensmath
 //!     |
 //!     v
-//!   tensmath::dtype::from_f32 / to_f32 (and tensmath's thread pool)
+//!   tensmath::dtype::from_f32 / to_f32, tensmath::quant::quantize_weighted_into (and tensmath's thread pool)
 //! ```
 //!
 //! A *format* is one of the number formats a GGUF file can store a tensor in, named by its GGUF type code (the
@@ -23,8 +23,8 @@
 //! included. The plain floats (F32, F16, BF16) are formats of one value a block here.
 //!
 //! What is computed, and to which bits, is tensmath's: this module adds no arithmetic. Encoding gives the bytes
-//! ggml's quantisers give without an importance matrix (llama-quantize's, when it is run without one); decoding
-//! gives ggml's values. The Python layer checks shapes and turns format names into codes; this module checks only
+//! ggml's quantisers give, with an importance matrix's weights or without (llama-quantize's, run with `--imatrix` or
+//! without); decoding gives ggml's values. The Python layer checks shapes and turns format names into codes; this module checks only
 //! what it must for memory safety (dtype, contiguity, alignment) and lets tensmath check the rest.
 //!
 //! This module does not read or write files, and does not know tensors' names or shapes: a caller reads a GGUF
@@ -75,23 +75,25 @@ fn geometry(dtype: DTypeId) -> (usize, usize) {
 }
 
 /// Every format this module offers in either direction, as tuples of ggml's name, the GGUF type code, the values
-/// and bytes of a block, whether `dequantize` takes it and whether `quantize` writes it. In the order of tensmath's
-/// list of GGUF types.
+/// and bytes of a block, whether `dequantize` takes it, whether `quantize` writes it without weights, and whether it
+/// writes it with them. In the order of tensmath's list of GGUF types.
 #[pyfunction]
-fn formats() -> Vec<(&'static str, u32, usize, usize, bool, bool)> {
+#[allow(clippy::type_complexity)]
+fn formats() -> Vec<(&'static str, u32, usize, usize, bool, bool, bool)> {
     DTypeId::ALL
         .iter()
         .filter_map(|&id| id.ggml_type())
         .filter(|t| can_dequantize(t.dtype))
         .map(|t| {
             let (values, bytes) = geometry(t.dtype);
-            (t.name, t.code, values, bytes, true, can_quantize(t.dtype))
+            (t.name, t.code, values, bytes, true, can_quantize(t.dtype), quant::can_quantize_weighted(t.dtype))
         })
         .collect()
 }
 
 /// Quantises the float32 values of `values`, in their order in memory, to the format with GGUF type code `code`,
-/// and returns the bytes as a new one-dimensional uint8 array.
+/// and returns the bytes as a new one-dimensional uint8 array. `weights`, if given, is an importance matrix's: one
+/// weight for each column, so that `values` is rows of as many values, each quantised with those weights.
 ///
 /// The work runs with the GIL released, on tensmath's thread pool for a long input. The returned array owns the
 /// buffer tensmath wrote: it is not copied.
@@ -99,26 +101,40 @@ fn formats() -> Vec<(&'static str, u32, usize, usize, bool, bool)> {
 /// # Errors
 ///
 /// - `ValueError` for a code that names no format offered here, an array that is not C-contiguous or whose data
-///   is not aligned for float32, or a count of values that is not a whole number of blocks;
-/// - `NotImplementedError` for a format that is decoded here but not written (IQ2_XXS, IQ2_XS, IQ1_S and IQ1_M,
-///   which need an importance matrix; Q8_1, Q8_K and the PrismML fork's formats, which no quantiser writes to a
+///   is not aligned for float32, a count of values that is not a whole number of blocks, or `weights` that are not
+///   one a column of whole rows;
+/// - `NotImplementedError` for a format that is not written as asked: IQ2_XXS, IQ2_XS and IQ1_S without weights, a
+///   format whose quantiser takes none with them ([`quant::can_quantize_weighted`]), and those decoded here but
+///   never written (Q8_1, Q8_K and the PrismML fork's formats, which no quantiser writes to a
 ///   file).
 #[pyfunction]
-fn quantize<'py>(values: PyReadonlyArrayDyn<'py, f32>, code: u32) -> PyResult<Bound<'py, PyArray1<u8>>> {
+#[pyo3(signature = (values, code, weights = None))]
+fn quantize<'py>(
+    values: PyReadonlyArrayDyn<'py, f32>,
+    code: u32,
+    weights: Option<PyReadonlyArrayDyn<'py, f32>>,
+) -> PyResult<Bound<'py, PyArray1<u8>>> {
     let py = values.py();
     let dtype = format_of(code)?;
-    if !can_quantize(dtype) {
+    let written = if weights.is_some() { quant::can_quantize_weighted(dtype) } else { can_quantize(dtype) };
+    if !written {
         return Err(PyNotImplementedError::new_err(format!(
-            "tensmath does not write {}",
-            dtype.ggml_type().map_or("this format", |t| t.name)
+            "tensmath does not write {} {} importance weights",
+            dtype.ggml_type().map_or("this format", |t| t.name),
+            if weights.is_some() { "with" } else { "without" }
         )));
     }
     // A slice of f32 must be aligned to 4 bytes even to exist, and NumPy can make an array that is not (one made
     // by `frombuffer` from an odd offset). The raw pointer is looked at before any slice is made.
-    if !values.data().cast_const().is_aligned() {
+    if !values.data().cast_const().is_aligned() || weights.as_ref().is_some_and(|w| !w.data().cast_const().is_aligned())
+    {
         return Err(PyValueError::new_err("the float32 values are not aligned to 4 bytes in memory; pass a copy"));
     }
     let values = values.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let weights = match &weights {
+        Some(w) => Some(w.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?),
+        None => None,
+    };
     // DECISION: the caller's array is read where it lies, with the GIL released, as NumPy's own functions read
     // theirs. While it is read, another thread that writes the same array (Python code in another thread, or
     // native code that released the GIL) races with the read: the bytes written are then not defined. Holding
@@ -128,7 +144,11 @@ fn quantize<'py>(values: PyReadonlyArrayDyn<'py, f32>, code: u32) -> PyResult<Bo
     // between threads keeps writers away from it during the call, as with NumPy.
     let bytes = py.detach(|| {
         let mut out = Vec::with_capacity(dtype.bytes_for(values.len()).unwrap_or(0));
-        dtype::from_f32(dtype, values, &mut out).map(|()| out)
+        match weights {
+            Some(weights) => quant::quantize_weighted_into(dtype, values, weights.len(), weights, &mut out),
+            None => dtype::from_f32(dtype, values, &mut out),
+        }
+        .map(|()| out)
     });
     let bytes = bytes.map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(PyArray1::from_vec(py, bytes))
